@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Planner Firebase",
+    "slug": "planner-firebase",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": { "package": "hcmute.edu.vn.plannerfirebase" },
+    "ios": { "bundleIdentifier": "hcmute.edu.vn.plannerfirebase" }
+  }
+}

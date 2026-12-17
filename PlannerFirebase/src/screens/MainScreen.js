@@ -1,0 +1,343 @@
+import React, { useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { colors } from '../theme';
+import useUserData from '../hooks/useUserData';
+import { DEFAULT_SETTINGS, updateSettings } from '../firebase/userService';
+import * as tasksApi from '../firebase/taskService';
+import { displayDate, nextRepeatDate, parseDate, shiftDate, today } from '../utils/dates';
+import { SMART_LISTS, matchesList, pendingCount, sortTasks } from '../utils/taskUtils';
+import { OptionSheet, useToast } from '../components/ui';
+import TaskCard from '../components/TaskCard';
+import TaskEditor from '../components/TaskEditor';
+import CalendarGrid from '../components/CalendarGrid';
+import Drawer from '../components/Drawer';
+import SettingsSheet from '../components/SettingsSheet';
+import SearchSheet from '../components/SearchSheet';
+import { ListEditor, ManageLists } from '../components/ListSheets';
+import DatePicker from '../components/DatePicker';
+import PomodoroScreen from './PomodoroScreen';
+import StatsScreen from './StatsScreen';
+import { EmptyArtwork, TimerDial } from '../components/Artwork';
+
+export default function MainScreen({ userId, username, onProfile, onSwitchUser }) {
+  const insets = useSafeAreaInsets();
+  const toast = useToast();
+  const { user, tasks, lists, ready, error } = useUserData(userId);
+
+  const [tab, setTab] = useState('list'); // list | calendar | stats | focus
+  const [returnTab, setReturnTab] = useState('list');
+  const [activeList, setActiveList] = useState('today');
+  const [selectedDate, setSelectedDate] = useState(today());
+  const [month, setMonth] = useState(new Date());
+  const [weekOnly, setWeekOnly] = useState(false);
+  const [agendaOnly, setAgendaOnly] = useState(false);
+
+  const [drawer, setDrawer] = useState(false);
+  const [editor, setEditor] = useState({ open: false, task: null });
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [listEditor, setListEditor] = useState({ open: false, list: null });
+  const [manageOpen, setManageOpen] = useState(false);
+  const [pickTitleDate, setPickTitleDate] = useState(false);
+  const [busyIds, setBusyIds] = useState({});
+
+  const settings = { ...DEFAULT_SETTINGS, ...((user && user.settings) || {}) };
+  const profile = (user && user.profile) || {};
+  const displayName = profile.fullName || username;
+  const calendarTab = tab === 'calendar';
+  const todayKey = today();
+
+  const listName = (id) => (lists.find((l) => l.id === id) || { name: 'Hộp thư đến' }).name;
+  const smartTitle = SMART_LISTS[activeList];
+  const pageTitle = smartTitle || listName(activeList);
+  // Nếu danh sách đang xem bị xóa ở nơi khác, quay về Hộp thư đến
+  const effectiveList = !smartTitle && !lists.some((l) => l.id === activeList) && lists.length ? 'inbox' : activeList;
+
+  const date = calendarTab ? selectedDate : todayKey;
+  const visible = useMemo(() => {
+    const list = tasks.filter((t) => {
+      const match = calendarTab ? agendaOnly || t.date === date : matchesList(t, effectiveList, date);
+      return !t.archived && match && (settings.showCompleted || !t.done);
+    });
+    return sortTasks(list, { sortByTitle: settings.sortByTitle, byDate: !calendarTab && effectiveList === 'upcoming' && !settings.sortByTitle });
+  }, [tasks, calendarTab, agendaOnly, date, effectiveList, settings.showCompleted, settings.sortByTitle]);
+
+  const counts = useMemo(() => {
+    const ids = ['all', 'today', 'tomorrow', 'upcoming', ...lists.map((l) => l.id)];
+    return Object.fromEntries(ids.map((id) => [id, pendingCount(tasks, id, todayKey)]));
+  }, [tasks, lists, todayKey]);
+
+  const openDates = useMemo(() => new Set(tasks.filter((t) => !t.done).map((t) => t.date)), [tasks]);
+  const todayTasks = tasks.filter((t) => t.date === todayKey);
+  const todayDone = todayTasks.filter((t) => t.done).length;
+
+  const run = async (fn) => { try { await fn(); } catch (e) { toast(e.message || 'Có lỗi xảy ra'); } };
+
+  /* ---------- Nhiệm vụ ---------- */
+  const toggleTask = (task, checked) => {
+    if (busyIds[task.id]) return;
+    setBusyIds((b) => ({ ...b, [task.id]: true }));
+    run(async () => {
+      if (checked && task.repeat) {
+        const next = nextRepeatDate(task);
+        if (await tasksApi.completeRecurring(userId, task, next)) toast('Lần tiếp theo: ' + displayDate(next));
+      } else {
+        await tasksApi.setTaskDone(userId, task.id, checked);
+      }
+    }).finally(() => setBusyIds((b) => ({ ...b, [task.id]: false })));
+  };
+
+  const confirmDelete = (task) =>
+    Alert.alert('Xóa nhiệm vụ?', task.title, [
+      { text: 'Hủy', style: 'cancel' },
+      { text: 'Xóa', style: 'destructive', onPress: () => run(async () => { await tasksApi.deleteTask(userId, task.id); setEditor({ open: false, task: null }); }) },
+    ]);
+
+  const editorDefaults = useMemo(() => {
+    let d = todayKey;
+    if (calendarTab) d = selectedDate;
+    else if (effectiveList === 'tomorrow' || effectiveList === 'upcoming') d = shiftDate(todayKey, 1);
+    const isRealList = !smartTitle && lists.some((l) => l.id === effectiveList);
+    return { date: d, listId: isRealList ? effectiveList : 'inbox' };
+  }, [calendarTab, selectedDate, effectiveList, smartTitle, lists, todayKey]);
+
+  const saveFromEditor = async (draft) => {
+    await tasksApi.saveTask(userId, draft, lists);
+    setEditor({ open: false, task: null });
+    const shows = calendarTab ? agendaOnly || draft.date === selectedDate : matchesList({ ...draft, done: false }, effectiveList, todayKey);
+    if (!shows) toast('Đã lưu vào ngày ' + displayDate(draft.date));
+  };
+
+  /* ---------- Danh sách ---------- */
+  const selectPage = (id) => { setActiveList(id); setTab('list'); };
+  const submitList = (name) => {
+    if (listEditor.list) return tasksApi.renameList(userId, listEditor.list.id, name, lists);
+    return tasksApi.createList(userId, name, lists).then((id) => { setActiveList(id); setTab('list'); });
+  };
+  const deleteListNow = (list) =>
+    run(async () => { await tasksApi.deleteList(userId, list.id); if (activeList === list.id) setActiveList('inbox'); });
+  const openManage = () => {
+    if (lists.every((l) => l.id === 'inbox')) setListEditor({ open: true, list: null });
+    else setManageOpen(true);
+  };
+
+  /* ---------- Lịch ---------- */
+  const moveMonth = (amount) => {
+    const first = new Date(month.getFullYear(), month.getMonth() + amount, 1, 12);
+    setMonth(first);
+    setSelectedDate(`${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, '0')}-01`);
+  };
+  const goToday = () => { setSelectedDate(todayKey); setMonth(new Date()); };
+
+  const archiveDone = () =>
+    Alert.alert('Lưu trữ các việc đã hoàn thành?',
+      'Các việc này sẽ được ẩn khỏi danh sách nhưng vẫn được tính trong tab Thống kê. Muốn xóa hẳn một việc, hãy xóa riêng việc đó.', [
+        { text: 'Hủy', style: 'cancel' },
+        { text: 'Lưu trữ', onPress: () => run(async () => {
+          const n = await tasksApi.archiveCompleted(userId);
+          toast(n ? `Đã lưu trữ ${n} việc` : 'Không có việc nào cần lưu trữ');
+        }) },
+      ]);
+
+  if (error) {
+    return (
+      <View style={[s.center, { paddingTop: insets.top }]}>
+        <Text style={s.errTitle}>Không đọc được dữ liệu Firebase</Text>
+        <Text style={s.errText}>{error.message}</Text>
+        <Text style={s.errHint}>Kiểm tra: đã tạo Firestore Database chưa, Rules đã cho phép đọc/ghi chưa, và thiết bị có Internet không.</Text>
+        <TouchableOpacity onPress={onSwitchUser}><Text style={s.link}>Quay lại màn hình chào</Text></TouchableOpacity>
+      </View>
+    );
+  }
+  if (!ready) return <View style={s.center}><ActivityIndicator size="large" color={colors.TEAL} /></View>;
+
+  const headerTitle = calendarTab ? `Tháng ${month.getMonth() + 1}` : pageTitle;
+  const icon = (name, color, label, onPress) => (
+    <TouchableOpacity key={name} onPress={onPress} accessibilityLabel={label} style={s.iconBtn}>
+      <Ionicons name={name} size={24} color={color} />
+    </TouchableOpacity>
+  );
+  const tabItem = (id, label, iconName) => {
+    const on = tab === id;
+    return (
+      <TouchableOpacity key={id} style={[s.tab, on && { backgroundColor: colors.SELECTED }]} accessibilityLabel={label}
+        onPress={() => {
+          if (id === 'focus') setReturnTab(tab === 'focus' ? returnTab : tab);
+          if (id === 'calendar') goToday();
+          if (id === 'list') setActiveList('today');
+          setTab(id);
+        }}>
+        <Ionicons name={iconName} size={22} color={on ? colors.TEAL : colors.MUTED} />
+        <Text style={[s.tabText, on && { color: colors.TEAL, fontWeight: '700' }]}>{label}</Text>
+      </TouchableOpacity>
+    );
+  };
+
+  const emptyHeading = calendarTab ? 'Một khoảng trống cho bạn' : effectiveList === 'today' ? 'Hôm nay, bạn muốn làm gì?' : 'Chưa có nhiệm vụ ở đây';
+  const emptyHint = calendarTab ? 'Thêm một kế hoạch, hoặc tận hưởng thời gian rảnh.' : 'Bắt đầu bằng một nhiệm vụ nhỏ với nút +';
+
+  return (
+    <View style={[s.screen, { paddingTop: insets.top }]}>
+      {tab === 'stats' ? (
+        <View style={{ flex: 1 }}>
+          <View style={s.header}>
+            <View style={{ flex: 1, paddingLeft: 10 }}>
+              <Text style={s.eyebrow}>TIẾN ĐỘ CỦA BẠN</Text>
+              <Text style={s.title}>Thống kê</Text>
+            </View>
+          </View>
+          <StatsScreen tasks={tasks} lists={lists} todayKey={todayKey} onToggle={toggleTask}
+            onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete}
+            onUnarchive={(task) => run(() => tasksApi.unarchiveTask(userId, task.id))} />
+        </View>
+      ) : tab !== 'focus' ? (
+        <>
+          <View style={s.header}>
+            {!calendarTab ? icon('menu', colors.INK, 'Danh sách', () => setDrawer(true)) : null}
+            <TouchableOpacity style={{ flex: 1, paddingLeft: 10 }} disabled={!calendarTab} onPress={goToday}
+              onLongPress={() => setPickTitleDate(true)} accessibilityLabel={calendarTab ? 'Về hôm nay. Nhấn giữ để chọn ngày' : headerTitle}>
+              <Text style={s.eyebrow}>{calendarTab ? 'SẮP XẾP THỜI GIAN' : 'MỖI NGÀY MỘT CHÚT'}</Text>
+              <Text numberOfLines={1} style={s.title}>{headerTitle}</Text>
+            </TouchableOpacity>
+            {calendarTab ? (
+              <>
+                {icon('reader-outline', agendaOnly ? colors.TEAL : colors.MUTED, 'Bật hoặc tắt danh sách lịch', () => setAgendaOnly(!agendaOnly))}
+                {icon('calendar-number-outline', weekOnly ? colors.TEAL : colors.MUTED, 'Chuyển lịch tuần hoặc tháng', () => { setWeekOnly(!weekOnly); setAgendaOnly(false); })}
+              </>
+            ) : icon('bulb-outline', colors.MUTED, 'Gợi ý sử dụng', () => Alert.alert('Lên kế hoạch hôm nay',
+              'Nhấn + để thêm việc. Chạm vào nhiệm vụ để sửa; chọn ô tròn để hoàn thành. Dùng tab Lịch để xem công việc vào ngày khác.', [{ text: 'Đã hiểu' }]))}
+            {icon('ellipsis-vertical', colors.MUTED, 'Tùy chọn', () => setOptionsOpen(true))}
+          </View>
+
+          <View style={{ flex: 1 }}>
+            <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 8, paddingBottom: 110 }} showsVerticalScrollIndicator={false}>
+              {calendarTab && !agendaOnly ? (
+                <CalendarGrid month={month} selectedDate={selectedDate} weekOnly={weekOnly} openDates={openDates}
+                  onSelect={setSelectedDate} onPrev={() => moveMonth(-1)} onNext={() => moveMonth(1)} />
+              ) : null}
+              {!calendarTab && effectiveList === 'today' ? (
+                <>
+                  <View style={s.overview}>
+                    <View style={s.overviewCopy}>
+                      <Text style={s.hello} numberOfLines={1}>{displayName ? `Chào, ${displayName}.` : 'Một ngày mới.'}</Text>
+                      <Text style={s.motto}>{'Từng việc nhỏ,\nmột ngày tốt hơn.'}</Text>
+                      <Text style={s.progressText}>{todayDone} / {todayTasks.length} nhiệm vụ hoàn thành</Text>
+                      <View style={s.barBg}><View style={[s.barFill, { width: `${todayTasks.length ? (todayDone / todayTasks.length) * 100 : 0}%` }]} /></View>
+                    </View>
+                    <TimerDial />
+                  </View>
+                  {!settings.hideTip ? (
+                    <View style={s.banner}>
+                      <Text style={s.bannerText}>{'Dành thời gian cho điều quan trọng.\nNhấn + để lên kế hoạch hôm nay.'}</Text>
+                      <TouchableOpacity onPress={() => run(() => updateSettings(userId, { hideTip: true }))} accessibilityLabel="Đóng hướng dẫn" style={s.iconBtn}>
+                        <Ionicons name="close" size={20} color={colors.TEAL} />
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                </>
+              ) : null}
+
+              {visible.length > 0 ? <Text style={s.dateLabel}>{calendarTab && agendaOnly ? 'Tất cả nhiệm vụ' : !calendarTab && effectiveList !== 'today' ? pageTitle : displayDate(date)}</Text> : null}
+              {visible.length === 0 ? (
+                <View style={s.empty}>
+                  <EmptyArtwork variant={calendarTab ? 'calendar' : 'moon'} />
+                  <Text style={s.emptyTitle}>{emptyHeading}</Text>
+                  <Text style={s.emptyHint}>{emptyHint}</Text>
+                </View>
+              ) : visible.map((t) => (
+                <TaskCard key={t.id} task={t} listName={listName(t.listId)} onToggle={toggleTask}
+                  onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete} />
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={s.fab} onPress={() => setEditor({ open: true, task: null })} accessibilityLabel="Thêm nhiệm vụ">
+              <Ionicons name="add" size={32} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        </>
+      ) : (
+        <View style={{ flex: 1 }}>
+          <View style={s.focusHeader}>
+            <TouchableOpacity onPress={() => setTab(returnTab)} accessibilityRole="button" accessibilityLabel="Quay lại">
+              <Text style={s.focusBack}>‹  Quay lại</Text>
+            </TouchableOpacity>
+            <Text style={s.focusTitle}>Pomodoro</Text>
+          </View>
+          <PomodoroScreen userId={userId} saved={user && user.pomodoro} />
+        </View>
+      )}
+
+      <View style={[s.tabs, { marginBottom: Math.max(insets.bottom, 12) }]}>
+        {tabItem('list', 'Hôm nay', 'checkmark-circle-outline')}
+        {tabItem('calendar', 'Lịch', 'calendar-outline')}
+        {tabItem('stats', 'Thống kê', 'stats-chart-outline')}
+        {tabItem('focus', 'Tập trung', 'timer-outline')}
+      </View>
+
+      <Drawer visible={drawer} onClose={() => setDrawer(false)} displayName={displayName} username={username} lists={lists}
+        counts={counts} activeId={calendarTab ? null : effectiveList} onSelect={selectPage} onProfile={onProfile}
+        onSearch={() => setSearchOpen(true)} onSettings={() => setSettingsOpen(true)}
+        onAddList={() => setListEditor({ open: true, list: null })} onManageLists={openManage} />
+
+      <TaskEditor visible={editor.open} task={editor.task} defaults={editorDefaults} lists={lists}
+        onClose={() => setEditor({ open: false, task: null })} onSave={saveFromEditor} onDelete={confirmDelete} />
+
+      <OptionSheet visible={optionsOpen} onClose={() => setOptionsOpen(false)} title="Tùy chọn" options={[
+        { label: settings.showCompleted ? 'Ẩn việc đã hoàn thành' : 'Hiện việc đã hoàn thành', onPress: () => run(() => updateSettings(userId, { showCompleted: !settings.showCompleted })) },
+        { label: settings.sortByTitle ? 'Sắp xếp theo ưu tiên' : 'Sắp xếp theo tên', onPress: () => run(() => updateSettings(userId, { sortByTitle: !settings.sortByTitle })) },
+        { label: 'Lưu trữ các việc đã hoàn thành', onPress: archiveDone },
+      ]} />
+
+      <SettingsSheet visible={settingsOpen} onClose={() => setSettingsOpen(false)} username={username} settings={settings}
+        onSave={(draft) => run(() => updateSettings(userId, draft))} onSwitchUser={onSwitchUser} />
+
+      <SearchSheet visible={searchOpen} onClose={() => setSearchOpen(false)} tasks={tasks} listName={listName}
+        onPick={(task) => setEditor({ open: true, task })} />
+
+      <ListEditor visible={listEditor.open} list={listEditor.list} onClose={() => setListEditor({ open: false, list: null })} onSubmit={submitList} />
+      <ManageLists visible={manageOpen} onClose={() => setManageOpen(false)} lists={lists}
+        onRename={(list) => setListEditor({ open: true, list })} onDelete={deleteListNow} />
+
+      <DatePicker visible={pickTitleDate} value={selectedDate} onClose={() => setPickTitleDate(false)}
+        onPick={(d) => { setSelectedDate(d); setMonth(parseDate(d)); }} />
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.PAPER },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, backgroundColor: colors.PAPER },
+  errTitle: { fontSize: 18, fontWeight: '700', color: colors.DANGER, marginBottom: 8 },
+  errText: { color: colors.INK, textAlign: 'center' },
+  errHint: { color: colors.MUTED, textAlign: 'center', marginTop: 12 },
+  link: { color: colors.TEAL, marginTop: 20, fontSize: 16 },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingTop: 10, paddingBottom: 6 },
+  focusHeader: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 },
+  focusBack: { color: colors.INK, fontSize: 14, paddingVertical: 8 },
+  focusTitle: { color: colors.INK, fontSize: 32, fontWeight: '700', marginTop: 16 },
+  iconBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  eyebrow: { fontSize: 10, letterSpacing: 1.6, color: colors.MUTED },
+  title: { fontSize: 26, fontWeight: '500', color: colors.INK },
+  overview: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.INK, borderRadius: 26, paddingVertical: 20, paddingLeft: 20, paddingRight: 12 },
+  overviewCopy: { flex: 1 },
+  hello: { color: '#B9C7C9', fontSize: 13 },
+  motto: { color: '#fff', fontSize: 21, fontWeight: '500', marginTop: 8, marginBottom: 14 },
+  progressText: { color: '#BDE9F2', fontSize: 11 },
+  barBg: { height: 4, borderRadius: 2, backgroundColor: '#455154', marginTop: 10 },
+  barFill: { height: 4, borderRadius: 2, backgroundColor: colors.BLUE },
+  banner: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.TIP, borderRadius: 20, paddingLeft: 14, marginTop: 12, marginBottom: 4 },
+  bannerText: { flex: 1, color: colors.TEAL, fontSize: 12, lineHeight: 17 },
+  dateLabel: { fontSize: 13, color: colors.MUTED, marginTop: 14, marginBottom: 10 },
+  empty: { alignItems: 'center', paddingVertical: 20, paddingHorizontal: 12 },
+  emptyTitle: { fontSize: 16, color: colors.INK, marginTop: 14 },
+  emptyHint: { fontSize: 12, color: colors.MUTED, marginTop: 8, textAlign: 'center' },
+  fab: {
+    position: 'absolute', right: 24, bottom: 16, width: 60, height: 60, borderRadius: 22, backgroundColor: colors.BLUE,
+    alignItems: 'center', justifyContent: 'center', elevation: 7, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 3 },
+  },
+  tabs: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: 24, padding: 6, marginHorizontal: 18, marginTop: 2, elevation: 3 },
+  tab: { flex: 1, height: 54, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  tabText: { marginTop: 2, fontSize: 11, color: colors.MUTED },
+});

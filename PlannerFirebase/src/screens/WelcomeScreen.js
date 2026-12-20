@@ -94,7 +94,7 @@ export default function WelcomeScreen({ initialName, onContinue }) {
           style={[s.input, { left: 82.5 * scale, top: 193 * scale, width: 62 * scale, height: 43 * scale, fontSize: 10 * scale, borderRadius: 7 * scale }]}
           placeholder="Tên của bạn" placeholderTextColor="#707070" accessibilityLabel="Tên của bạn"
           autoCapitalize="words" returnKeyType="done" selectTextOnFocus onSubmitEditing={go} />
-        <Text style={[s.welcome, { left: 66.5 * scale, top: 239 * scale, width: 94 * scale, height: 22 * scale, fontSize: 12 * scale }]}>Welcome!</Text>
+        <Text style={[s.welcome, { left: 66.5 * scale, top: 239 * scale, width: 94 * scale, height: 22 * scale, fontSize: 12 * scale }]}>Chào bạn!</Text>
         <TouchableOpacity style={[s.next, { left: 73.5 * scale, top: 278 * scale, width: 80 * scale, height: 30 * scale, borderRadius: 10 * scale }]}
           onPress={go} disabled={busy} accessibilityRole="button">
           {busy ? <ActivityIndicator color={colors.BLUE} /> : <Text style={[s.nextText, { fontSize: 11 * scale }]}>Tiếp theo</Text>}

@@ -3,13 +3,16 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme';
 import { displayDate } from '../utils/dates';
+import { overdueSince, overdueLabel, subtaskProgress } from '../utils/scheduling';
 import { REPEAT_LABELS } from '../utils/taskUtils';
 
-export default function TaskCard({ task, listName, onToggle, onEdit, onDelete, onUnarchive }) {
+export default function TaskCard({ task, listName, onToggle, onEdit, onDelete, onUnarchive, now = Date.now() }) {
+  const overdue = overdueSince(task, now);
+  const subtasks = subtaskProgress(task.subtasks);
   const color = task.priority === 2 ? colors.DANGER : task.priority === 1 ? colors.WARN : colors.TEAL;
   const detail =
     (task.priority === 2 ? 'Ưu tiên cao · ' : task.priority === 1 ? 'Ưu tiên vừa · ' : '') +
-    displayDate(task.date) + ' · ' + listName +
+    displayDate(task.date) + (task.startTime && task.endTime ? ' · ' + task.startTime + '–' + task.endTime : '') + ' · ' + listName +
     (task.repeat ? ' · ' + REPEAT_LABELS[task.repeat] : '') +
     (task.archived ? ' · Đã lưu trữ' : '');
   return (
@@ -21,8 +24,10 @@ export default function TaskCard({ task, listName, onToggle, onEdit, onDelete, o
         </View>
       </TouchableOpacity>
       <TouchableOpacity style={s.body} onPress={() => onEdit(task)} onLongPress={() => onDelete(task)} activeOpacity={0.7}>
-        <Text style={[s.title, task.done && s.done]}>{task.title}</Text>
+        <Text style={[s.title, task.done && s.done]}>{task.important ? '★ ' : ''}{task.title}</Text>
         <Text style={[s.detail, { color: task.done ? colors.MUTED : color }]}>{detail}</Text>
+        {overdue != null && <Text style={[s.detail, { color: colors.DANGER }]}>Quá hạn {overdueLabel(overdue, now)}</Text>}
+        {subtasks.total > 0 && <Text style={s.notes}>Nhiệm vụ con {subtasks.done}/{subtasks.total} · {subtasks.percent}%</Text>}
         {task.notes ? <Text numberOfLines={2} style={s.notes}>{task.notes}</Text> : null}
         {task.archived && onUnarchive ? (
           <TouchableOpacity onPress={() => onUnarchive(task)} accessibilityRole="button" accessibilityLabel={`Bỏ lưu trữ ${task.title}`}

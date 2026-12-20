@@ -11,10 +11,8 @@ export default function DatePicker({ visible, value, onPick, onClose }) {
       value={parseDate(value)}
       mode="date"
       display={Platform.OS === 'ios' ? 'inline' : 'default'}
-      onChange={(event, picked) => {
-        onClose();
-        if (event.type !== 'dismissed' && picked) onPick(dateKey(picked));
-      }}
+      onValueChange={(_event, picked) => { onPick(dateKey(picked)); onClose(); }}
+      onDismiss={onClose}
     />
   );
 }

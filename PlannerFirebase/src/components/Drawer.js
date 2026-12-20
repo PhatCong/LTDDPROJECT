@@ -62,6 +62,9 @@ export default function Drawer({
             {item('today', SMART_LISTS.today, ICONS.today)}
             {item('tomorrow', SMART_LISTS.tomorrow, ICONS.tomorrow)}
             {item('upcoming', SMART_LISTS.upcoming, ICONS.upcoming)}
+            {item('overdue', SMART_LISTS.overdue, 'time-outline')}
+            {item('important', SMART_LISTS.important, 'star-outline')}
+            {item('trash', 'Thùng rác', 'trash-outline')}
             {item('inbox', 'Hộp thư đến', ICONS.inbox)}
             <Text style={[s.caption, { marginTop: 18 }]}>DANH SÁCH</Text>
             {custom.map((l) => item(l.id, l.name, ICONS[l.id] || 'list-outline'))}

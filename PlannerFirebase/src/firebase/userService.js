@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, onSnapshot, writeBatch, collection } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot, writeBatch, collection, query, orderBy } from 'firebase/firestore';
 import { db } from './config';
 import { userIdFor, setActiveName } from './accountService';
 import { validateProfile } from '../utils/validators';
@@ -6,8 +6,8 @@ import { validateProfile } from '../utils/validators';
 export const DEFAULT_SETTINGS = { showCompleted: true, sortByTitle: false, hideTip: false };
 export const DEFAULT_LISTS = [
   { id: 'inbox', name: 'Hộp thư đến', order: 0 },
-  { id: 'work', name: 'Work', order: 1 },
-  { id: 'personal', name: 'Personal', order: 2 },
+  { id: 'work', name: 'Công việc', order: 1 },
+  { id: 'personal', name: 'Cá nhân', order: 2 },
 ];
 
 const userRef = (uid) => doc(db, 'users', uid);
@@ -67,6 +67,18 @@ export function updateSettings(uid, patch) {
   return setDoc(userRef(uid), { settings: patch }, { merge: true });
 }
 
-export function savePomodoro(uid, data) {
-  return setDoc(userRef(uid), { pomodoro: data }, { merge: true });
+export function subscribeFocusSessions(uid, onData, onError) {
+  const sessions = collection(db, 'users', uid, 'focusSessions');
+  return onSnapshot(query(sessions, orderBy('endedAt', 'desc')),
+    (snapshot) => onData(snapshot.docs.map((item) => ({ ...item.data(), id: item.id }))), onError);
+}
+
+export function savePomodoro(uid, data, record) {
+  const batch = writeBatch(db);
+  batch.set(userRef(uid), { pomodoro: data }, { merge: true });
+  if (record) {
+    const { id, ...fields } = record;
+    batch.set(doc(db, 'users', uid, 'focusSessions', id), fields);
+  }
+  return batch.commit();
 }

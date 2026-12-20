@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme';
@@ -19,12 +19,27 @@ import { ListEditor, ManageLists } from '../components/ListSheets';
 import DatePicker from '../components/DatePicker';
 import PomodoroScreen from './PomodoroScreen';
 import StatsScreen from './StatsScreen';
+import TrashSheet from '../components/TrashSheet';
+import DailyGoals, { useDailyGoals } from '../components/DailyGoals';
+import { enableNotifications, reminderEntries, syncNotifications } from '../utils/notifications';
 import { EmptyArtwork, TimerDial } from '../components/Artwork';
 
 export default function MainScreen({ userId, username, onProfile, onSwitchUser }) {
   const insets = useSafeAreaInsets();
   const toast = useToast();
-  const { user, tasks, lists, ready, error } = useUserData(userId);
+  const { user, tasks: allTasks, lists, sessions, sessionsReady, sessionError, ready, error } = useUserData(userId);
+  const tasks = useMemo(() => allTasks.filter((task) => !task.deletedAt), [allTasks]);
+  const trash = useMemo(() => allTasks.filter((task) => task.deletedAt).sort((a, b) => b.deletedAt - a.deletedAt), [allTasks]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const [resume, setResume] = useState(0);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 15000);
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') { setNow(Date.now()); setResume((value) => value + 1); }
+    });
+    return () => { clearInterval(tick); subscription.remove(); };
+  }, []);
 
   const [tab, setTab] = useState('list'); // list | calendar | stats | focus
   const [returnTab, setReturnTab] = useState('list');
@@ -44,11 +59,39 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
   const [pickTitleDate, setPickTitleDate] = useState(false);
   const [busyIds, setBusyIds] = useState({});
 
-  const settings = { ...DEFAULT_SETTINGS, ...((user && user.settings) || {}) };
+  const settings = useMemo(() => ({
+    ...DEFAULT_SETTINGS, remindStart: false, remindDeadline: false, reminderMinutes: 15, remindPomodoro: false,
+    ...user?.settings,
+  }), [user?.settings]);
+  const { remindStart, remindDeadline, reminderMinutes, remindPomodoro } = settings;
+  const pomodoroEnd = user?.pomodoro?.end;
+  const lastFinishedEnd = user?.pomodoro?.lastFinishedEnd;
+  useEffect(() => {
+    if (!ready || error) return;
+    const entries = reminderEntries(userId, tasks, { end: pomodoroEnd, lastFinishedEnd }, {
+      remindStart, remindDeadline, reminderMinutes, remindPomodoro,
+    }, Date.now(), true);
+    let active = true;
+    syncNotifications(entries).catch((e) => { if (active) toast('Không thể cập nhật nhắc nhở: ' + e.message); });
+    return () => { active = false; };
+  }, [userId, ready, error, tasks, pomodoroEnd, lastFinishedEnd, remindStart, remindDeadline, reminderMinutes, remindPomodoro, resume, toast]);
+  const switchUser = () => {
+    syncNotifications([]).catch((e) => toast(e.message));
+    onSwitchUser();
+  };
+  const saveSettings = async (draft) => {
+    if (draft.remindStart || draft.remindDeadline || draft.remindPomodoro) await enableNotifications();
+    const patch = {};
+    for (const key of ['showCompleted', 'sortByTitle', 'taskOrder', 'hideTip', 'remindStart', 'remindDeadline', 'reminderMinutes', 'remindPomodoro']) {
+      if (draft[key] !== undefined && draft[key] !== settings[key]) patch[key] = draft[key];
+    }
+    if (Object.keys(patch).length) await updateSettings(userId, patch);
+  };
   const profile = (user && user.profile) || {};
   const displayName = profile.fullName || username;
   const calendarTab = tab === 'calendar';
   const todayKey = today();
+  const goals = useDailyGoals(userId, tasks, sessions, todayKey, settings.goals, ready && sessionsReady && !error);
 
   const listName = (id) => (lists.find((l) => l.id === id) || { name: 'Hộp thư đến' }).name;
   const smartTitle = SMART_LISTS[activeList];
@@ -59,16 +102,17 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
   const date = calendarTab ? selectedDate : todayKey;
   const visible = useMemo(() => {
     const list = tasks.filter((t) => {
-      const match = calendarTab ? agendaOnly || t.date === date : matchesList(t, effectiveList, date);
+      const match = calendarTab ? agendaOnly || t.date === date : matchesList(t, effectiveList, date, now);
       return !t.archived && match && (settings.showCompleted || !t.done);
     });
-    return sortTasks(list, { sortByTitle: settings.sortByTitle, byDate: !calendarTab && effectiveList === 'upcoming' && !settings.sortByTitle });
-  }, [tasks, calendarTab, agendaOnly, date, effectiveList, settings.showCompleted, settings.sortByTitle]);
+    return sortTasks(list, { order: settings.taskOrder, sortByTitle: settings.sortByTitle,
+      byDate: !calendarTab && effectiveList === 'upcoming' && !settings.sortByTitle });
+  }, [tasks, calendarTab, agendaOnly, date, effectiveList, settings.showCompleted, settings.sortByTitle, settings.taskOrder, now]);
 
   const counts = useMemo(() => {
-    const ids = ['all', 'today', 'tomorrow', 'upcoming', ...lists.map((l) => l.id)];
-    return Object.fromEntries(ids.map((id) => [id, pendingCount(tasks, id, todayKey)]));
-  }, [tasks, lists, todayKey]);
+    const ids = [...Object.keys(SMART_LISTS), ...lists.map((l) => l.id)];
+    return { ...Object.fromEntries(ids.map((id) => [id, pendingCount(tasks, id, todayKey, now)])), trash: trash.length };
+  }, [tasks, lists, todayKey, now, trash.length]);
 
   const openDates = useMemo(() => new Set(tasks.filter((t) => !t.done).map((t) => t.date)), [tasks]);
   const todayTasks = tasks.filter((t) => t.date === todayKey);
@@ -91,9 +135,9 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
   };
 
   const confirmDelete = (task) =>
-    Alert.alert('Xóa nhiệm vụ?', task.title, [
+    Alert.alert('Chuyển vào thùng rác?', task.title, [
       { text: 'Hủy', style: 'cancel' },
-      { text: 'Xóa', style: 'destructive', onPress: () => run(async () => { await tasksApi.deleteTask(userId, task.id); setEditor({ open: false, task: null }); }) },
+      { text: 'Chuyển vào thùng rác', style: 'destructive', onPress: () => run(async () => { await tasksApi.deleteTask(userId, task.id); setEditor({ open: false, task: null }); }) },
     ]);
 
   const editorDefaults = useMemo(() => {
@@ -112,7 +156,10 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
   };
 
   /* ---------- Danh sách ---------- */
-  const selectPage = (id) => { setActiveList(id); setTab('list'); };
+  const selectPage = (id) => {
+    if (id === 'trash') { setTrashOpen(true); return; }
+    setActiveList(id); setTab('list');
+  };
   const submitList = (name) => {
     if (listEditor.list) return tasksApi.renameList(userId, listEditor.list.id, name, lists);
     return tasksApi.createList(userId, name, lists).then((id) => { setActiveList(id); setTab('list'); });
@@ -134,7 +181,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
 
   const archiveDone = () =>
     Alert.alert('Lưu trữ các việc đã hoàn thành?',
-      'Các việc này sẽ được ẩn khỏi danh sách nhưng vẫn được tính trong tab Thống kê. Muốn xóa hẳn một việc, hãy xóa riêng việc đó.', [
+      'Các việc này sẽ được ẩn khỏi danh sách nhưng vẫn được tính trong tab Thống kê. Bạn có thể chuyển từng việc vào thùng rác từ màn hình chi tiết.', [
         { text: 'Hủy', style: 'cancel' },
         { text: 'Lưu trữ', onPress: () => run(async () => {
           const n = await tasksApi.archiveCompleted(userId);
@@ -148,7 +195,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
         <Text style={s.errTitle}>Không đọc được dữ liệu Firebase</Text>
         <Text style={s.errText}>{error.message}</Text>
         <Text style={s.errHint}>Kiểm tra: đã tạo Firestore Database chưa, Rules đã cho phép đọc/ghi chưa, và thiết bị có Internet không.</Text>
-        <TouchableOpacity onPress={onSwitchUser}><Text style={s.link}>Quay lại màn hình chào</Text></TouchableOpacity>
+        <TouchableOpacity onPress={switchUser}><Text style={s.link}>Quay lại màn hình chào</Text></TouchableOpacity>
       </View>
     );
   }
@@ -189,7 +236,8 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
               <Text style={s.title}>Thống kê</Text>
             </View>
           </View>
-          <StatsScreen tasks={tasks} lists={lists} todayKey={todayKey} onToggle={toggleTask}
+          <StatsScreen tasks={tasks} lists={lists} sessions={sessions} todayKey={todayKey}
+            sessionsReady={sessionsReady} sessionError={sessionError} now={now} onToggle={toggleTask}
             onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete}
             onUnarchive={(task) => run(() => tasksApi.unarchiveTask(userId, task.id))} />
         </View>
@@ -229,6 +277,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
                     </View>
                     <TimerDial />
                   </View>
+                  <DailyGoals progress={goals} onSave={(value) => updateSettings(userId, { goals: value })} />
                   {!settings.hideTip ? (
                     <View style={s.banner}>
                       <Text style={s.bannerText}>{'Dành thời gian cho điều quan trọng.\nNhấn + để lên kế hoạch hôm nay.'}</Text>
@@ -248,7 +297,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
                   <Text style={s.emptyHint}>{emptyHint}</Text>
                 </View>
               ) : visible.map((t) => (
-                <TaskCard key={t.id} task={t} listName={listName(t.listId)} onToggle={toggleTask}
+                <TaskCard key={t.id} task={t} now={now} listName={listName(t.listId)} onToggle={toggleTask}
                   onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete} />
               ))}
             </ScrollView>
@@ -257,17 +306,17 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
             </TouchableOpacity>
           </View>
         </>
-      ) : (
-        <View style={{ flex: 1 }}>
+      ) : null}
+      <View style={{ flex: 1, display: tab === 'focus' ? 'flex' : 'none' }}>
           <View style={s.focusHeader}>
             <TouchableOpacity onPress={() => setTab(returnTab)} accessibilityRole="button" accessibilityLabel="Quay lại">
               <Text style={s.focusBack}>‹  Quay lại</Text>
             </TouchableOpacity>
             <Text style={s.focusTitle}>Pomodoro</Text>
           </View>
-          <PomodoroScreen userId={userId} saved={user && user.pomodoro} />
-        </View>
-      )}
+          <PomodoroScreen userId={userId} saved={user?.pomodoro} tasks={tasks}
+            sessions={sessions} sessionsReady={sessionsReady} sessionError={sessionError} />
+      </View>
 
       <View style={[s.tabs, { marginBottom: Math.max(insets.bottom, 12) }]}>
         {tabItem('list', 'Hôm nay', 'checkmark-circle-outline')}
@@ -286,15 +335,22 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
 
       <OptionSheet visible={optionsOpen} onClose={() => setOptionsOpen(false)} title="Tùy chọn" options={[
         { label: settings.showCompleted ? 'Ẩn việc đã hoàn thành' : 'Hiện việc đã hoàn thành', onPress: () => run(() => updateSettings(userId, { showCompleted: !settings.showCompleted })) },
-        { label: settings.sortByTitle ? 'Sắp xếp theo ưu tiên' : 'Sắp xếp theo tên', onPress: () => run(() => updateSettings(userId, { sortByTitle: !settings.sortByTitle })) },
+        { label: 'Sắp xếp theo tên', onPress: () => run(() => updateSettings(userId, { taskOrder: 'title', sortByTitle: true })) },
+        { label: 'Sắp xếp theo thời gian', onPress: () => run(() => updateSettings(userId, { taskOrder: 'time', sortByTitle: false })) },
+        { label: 'Sắp xếp theo ưu tiên', onPress: () => run(() => updateSettings(userId, { taskOrder: 'priority', sortByTitle: false })) },
+        { label: 'Tìm và lọc nhiệm vụ', onPress: () => setSearchOpen(true) },
+        { label: 'Mở thùng rác', onPress: () => setTrashOpen(true) },
         { label: 'Lưu trữ các việc đã hoàn thành', onPress: archiveDone },
       ]} />
 
       <SettingsSheet visible={settingsOpen} onClose={() => setSettingsOpen(false)} username={username} settings={settings}
-        onSave={(draft) => run(() => updateSettings(userId, draft))} onSwitchUser={onSwitchUser} />
+        onSave={saveSettings} onSwitchUser={switchUser} />
 
-      <SearchSheet visible={searchOpen} onClose={() => setSearchOpen(false)} tasks={tasks} listName={listName}
+      <SearchSheet visible={searchOpen} onClose={() => setSearchOpen(false)} tasks={tasks} lists={lists} listName={listName}
         onPick={(task) => setEditor({ open: true, task })} />
+
+      <TrashSheet visible={trashOpen} onClose={() => setTrashOpen(false)} tasks={trash}
+        onChange={(ids, remove) => tasksApi.updateTrash(userId, ids, remove)} />
 
       <ListEditor visible={listEditor.open} list={listEditor.list} onClose={() => setListEditor({ open: false, list: null })} onSubmit={submitList} />
       <ManageLists visible={manageOpen} onClose={() => setManageOpen(false)} lists={lists}

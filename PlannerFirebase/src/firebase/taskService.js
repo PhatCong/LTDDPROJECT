@@ -1,9 +1,11 @@
 import {
-  collection, doc, addDoc, setDoc, updateDoc, deleteDoc, getDocs, query, where,
+  collection, doc, addDoc, setDoc, updateDoc, getDocs, query, where,
   onSnapshot, writeBatch, runTransaction,
 } from 'firebase/firestore';
 import { db } from './config';
 import { REPEAT_NONE } from '../utils/taskUtils';
+
+import { deadlineAt, validateSchedule } from '../utils/scheduling';
 
 const taskCol = (uid) => collection(db, 'users', uid, 'tasks');
 const listCol = (uid) => collection(db, 'users', uid, 'lists');
@@ -32,6 +34,7 @@ export function subscribeLists(uid, onData, onError) {
 export async function saveTask(uid, task, lists = []) {
   const title = (task.title || '').trim();
   if (!title) throw new Error('Tên nhiệm vụ không được để trống');
+  validateSchedule(task.startTime, task.endTime);
   const listId = lists.some((l) => l.id === task.listId) ? task.listId : 'inbox';
   const data = {
     title,
@@ -39,14 +42,22 @@ export async function saveTask(uid, task, lists = []) {
     date: task.date,
     priority: task.priority || 0,
     repeat: task.repeat || REPEAT_NONE,
-    done: !!task.done,
+    startTime: task.startTime || null,
+    endTime: task.endTime || null,
+    important: !!task.important,
+    subtasks: (task.subtasks || []).map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title),
     listId,
   };
   if (task.id) {
-    await updateDoc(doc(taskCol(uid), task.id), data);
+    const ref = doc(taskCol(uid), task.id);
+    await runTransaction(db, async (tx) => {
+      const current = (await tx.get(ref)).data();
+      if (!current || current.deletedAt) throw new Error('Nhiệm vụ không còn trong danh sách');
+      tx.update(ref, data);
+    });
     return task.id;
   }
-  const ref = await addDoc(taskCol(uid), { ...data, createdAt: Date.now() });
+  const ref = await addDoc(taskCol(uid), { ...data, done: !!task.done, createdAt: Date.now() });
   return ref.id;
 }
 
@@ -55,8 +66,16 @@ export async function saveTask(uid, task, lists = []) {
  * Bỏ tick một việc đã lưu trữ thì tự động đưa nó trở lại danh sách (archived = false).
  */
 export function setTaskDone(uid, taskId, done) {
-  const patch = done ? { done: true, completedAt: Date.now() } : { done: false, completedAt: null, archived: false };
-  return updateDoc(doc(taskCol(uid), taskId), patch);
+  const ref = doc(taskCol(uid), taskId);
+  return runTransaction(db, async (tx) => {
+    const task = (await tx.get(ref)).data();
+    if (!task || task.deletedAt || !!task.done === done) return;
+    tx.update(ref, done ? completionFields(task) : { done: false, completedAt: null, completedDeadlineAt: null, archived: false });
+  });
+}
+
+function completionFields(task) {
+  return { done: true, completedAt: Date.now(), completedDeadlineAt: deadlineAt(task) };
 }
 
 /**
@@ -70,18 +89,34 @@ export function completeRecurring(uid, task, nextDate) {
     const snap = await tx.get(ref);
     if (!snap.exists()) return false;
     const cur = snap.data();
-    if (cur.done || cur.repeat !== task.repeat) return false;
-    tx.update(ref, { done: true, completedAt: Date.now(), repeat: REPEAT_NONE });
+    if (cur.deletedAt || cur.done || cur.repeat !== task.repeat || cur.date !== task.date) return false;
+    tx.update(ref, { ...completionFields(cur), repeat: REPEAT_NONE });
     tx.set(nextRef, {
       title: cur.title, notes: cur.notes || '', date: nextDate, listId: cur.listId,
       priority: cur.priority || 0, repeat: cur.repeat, done: false, createdAt: Date.now(),
+      startTime: cur.startTime || null, endTime: cur.endTime || null, important: !!cur.important,
+      subtasks: (cur.subtasks || []).map((item) => ({ ...item, done: false })),
     });
     return true;
   });
 }
 
 export function deleteTask(uid, taskId) {
-  return deleteDoc(doc(taskCol(uid), taskId));
+  return updateDoc(doc(taskCol(uid), taskId), { deletedAt: Date.now() });
+}
+
+export async function updateTrash(uid, ids, permanentlyDelete = false) {
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const refs = ids.slice(offset, offset + 100).map((id) => doc(taskCol(uid), id));
+    await runTransaction(db, async (tx) => {
+      const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+      for (const snapshot of snapshots) {
+        if (!snapshot.data()?.deletedAt) continue;
+        if (permanentlyDelete) tx.delete(snapshot.ref);
+        else tx.update(snapshot.ref, { deletedAt: null });
+      }
+    });
+  }
 }
 
 async function commitInChunks(ops) {
@@ -100,7 +135,7 @@ async function commitInChunks(ops) {
 export async function archiveCompleted(uid) {
   const snap = await getDocs(query(taskCol(uid), where('done', '==', true)));
   // Lọc phía client để bắt cả các việc cũ chưa có trường `archived`
-  const docs = snap.docs.filter((d) => !d.data().archived);
+  const docs = snap.docs.filter((d) => !d.data().archived && !d.data().deletedAt);
   await commitInChunks(docs.map((d) => (batch) => batch.update(d.ref, { archived: true })));
   return docs.length;
 }

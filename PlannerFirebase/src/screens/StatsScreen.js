@@ -4,6 +4,8 @@ import Svg, { Circle } from 'react-native-svg';
 import { colors } from '../theme';
 import { buildCalendar, displayDate, parseDate } from '../utils/dates';
 import { heatLevel, listBreakdown, monthStats, dayStats, tasksOfDay } from '../utils/stats';
+import PeriodReport from '../components/PeriodReport';
+import { ChipRow } from '../components/ui';
 import TaskCard from '../components/TaskCard';
 
 const WEEKDAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
@@ -40,7 +42,8 @@ function Breakdown({ rows, colorFor }) {
  * Thống kê tiến độ theo tháng và theo ngày, chia theo chủ đề (danh sách).
  * Việc đã lưu trữ vẫn được tính; việc tương lai chưa tới hạn không bị tính là "chưa xong".
  */
-export default function StatsScreen({ tasks, lists, todayKey, onToggle, onEdit, onDelete, onUnarchive }) {
+export default function StatsScreen({ tasks, lists, sessions, sessionsReady, sessionError, todayKey, now, onToggle, onEdit, onDelete, onUnarchive }) {
+  const [section, setSection] = useState('report');
   const [month, setMonth] = useState(() => parseDate(todayKey));
   const [selected, setSelected] = useState(todayKey);
 
@@ -68,6 +71,17 @@ export default function StatsScreen({ tasks, lists, todayKey, onToggle, onEdit, 
 
   return (
     <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
+      <View style={{ marginBottom: 12 }}>
+        <ChipRow value={section} onChange={setSection} options={[
+          { value: 'report', label: 'Báo cáo' }, { value: 'calendar', label: 'Lịch hoạt động' },
+        ]} />
+      </View>
+      {section === 'report' ? <>
+      {sessionError ? <Text style={s.empty}>Không đọc được lịch sử tập trung: {sessionError.message}</Text> :
+        !sessionsReady ? <Text style={s.empty}>Đang tải lịch sử tập trung…</Text> : null}
+      <PeriodReport tasks={tasks} lists={lists} sessions={sessions} sessionsReady={sessionsReady} todayKey={todayKey} />
+      </> : <>
+      <Text style={s.section}>Tiến độ theo ngày kế hoạch</Text>
       {/* Chọn tháng */}
       <View style={s.nav}>
         <TouchableOpacity onPress={() => moveMonth(-1)} style={s.arrow} accessibilityLabel="Tháng trước"><Text style={s.arrowText}>‹</Text></TouchableOpacity>
@@ -87,7 +101,7 @@ export default function StatsScreen({ tasks, lists, todayKey, onToggle, onEdit, 
         </View>
         <View style={s.summaryCopy}>
           <Text style={s.summaryBig}>{stats.done} / {stats.total}</Text>
-          <Text style={s.summaryLabel}>nhiệm vụ hoàn thành trong tháng</Text>
+          <Text style={s.summaryLabel}>việc theo kế hoạch đã xong</Text>
           <Text style={s.summaryMeta}>{stats.activeDays} ngày có kế hoạch · chỉ tính đến hôm nay</Text>
         </View>
       </View>
@@ -141,11 +155,12 @@ export default function StatsScreen({ tasks, lists, todayKey, onToggle, onEdit, 
             <Breakdown rows={dayByList} colorFor={colorFor} />
           </View>
           {dayTasks.map((t) => (
-            <TaskCard key={t.id} task={t} listName={listName(t.listId)} onToggle={onToggle} onEdit={onEdit}
+            <TaskCard key={t.id} task={t} now={now} listName={listName(t.listId)} onToggle={onToggle} onEdit={onEdit}
               onDelete={onDelete} onUnarchive={onUnarchive} />
           ))}
         </>
       )}
+      </>}
     </ScrollView>
   );
 }

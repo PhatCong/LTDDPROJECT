@@ -8,6 +8,14 @@ export const PHASES = {
 };
 export const PHASE_KEYS = Object.keys(PHASES);
 
+export function taskFocusDuration(task) {
+  if (!task?.startTime || !task?.endTime) return null;
+  const [startHour, startMinute] = task.startTime.split(':').map(Number);
+  const [endHour, endMinute] = task.endTime.split(':').map(Number);
+  const minutes = endHour * 60 + endMinute - startHour * 60 - startMinute;
+  return Number.isInteger(minutes) && minutes > 0 ? minutes * 60000 : null;
+}
+
 /** Đồng hồ Pomodoro: dùng mốc kết thúc (endMillis) nên vẫn đúng khi app bị đóng rồi mở lại. */
 export class PomodoroTimer {
   constructor({ phase = 'FOCUS', remainingMillis, endMillis = 0, completedFocus = 0, customMinutes = {} } = {}) {

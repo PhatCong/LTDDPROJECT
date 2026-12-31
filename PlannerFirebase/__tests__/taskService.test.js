@@ -1,11 +1,12 @@
-import { addDoc, doc, runTransaction, updateDoc } from 'firebase/firestore';
+import { addDoc, doc, getDocs, runTransaction, updateDoc } from 'firebase/firestore';
 import { completeRecurring, deleteTask, saveTask, setTaskDone, updateTrash } from '../src/firebase/taskService';
+import { today } from '../src/utils/dates';
 
 jest.mock('../src/firebase/config', () => ({ db: {} }));
 jest.mock('firebase/firestore', () => ({
-  collection: jest.fn(() => 'tasks'),
+  collection: jest.fn(() => 'tasks'), query: jest.fn((...args) => args), where: jest.fn(),
   doc: jest.fn((_path, id) => id || 'next'),
-  addDoc: jest.fn(), updateDoc: jest.fn(), runTransaction: jest.fn(),
+  addDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(), runTransaction: jest.fn(),
 }));
 
 function transaction(tasks) {
@@ -17,7 +18,10 @@ function transaction(tasks) {
   return tx;
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  getDocs.mockResolvedValue({ docs: [] });
+});
 
 test('saving a task keeps old documents valid and discards blank subtasks', async () => {
   addDoc.mockResolvedValue({ id: 'new' });
@@ -59,6 +63,26 @@ test('next recurrence carries the time and restarts subtasks', async () => {
     date: '2026-12-21', startTime: '09:00', endTime: '10:00', important: true, done: false,
     subtasks: [{ id: 'a', title: 'Chuẩn bị', done: false }],
   }));
+});
+
+test('monthly recurrence preserves the original day when the next month is shorter', async () => {
+  const item = { id: 'item', title: 'Việc tháng', date: '2027-01-31', repeat: 3, repeatDay: 31 };
+  const tx = transaction({ item });
+  await expect(completeRecurring('u', item, '2027-02-28')).resolves.toBe(true);
+  expect(tx.set).toHaveBeenCalledWith('next', expect.objectContaining({
+    date: '2027-02-28', repeat: 3, repeatDay: 31,
+  }));
+});
+
+test('new tasks are blocked while an earlier monthly task is unfinished', async () => {
+  const [year, month] = today().slice(0, 7).split('-').map(Number);
+  const previousMonth = new Date(year, month - 2, 1, 12);
+  const monthKey = `${previousMonth.getFullYear()}-${String(previousMonth.getMonth() + 1).padStart(2, '0')}`;
+  getDocs.mockResolvedValue({ docs: [{ data: () => ({ monthlyTask: true, monthKey, done: false }) }] });
+
+  await expect(saveTask('u', { title: 'Mới', date: today() }, []))
+    .rejects.toThrow('Tạo nhiệm vụ đang bị khóa');
+  expect(addDoc).not.toHaveBeenCalled();
 });
 
 test('trash operations preserve archive state and never permanently delete active tasks', async () => {

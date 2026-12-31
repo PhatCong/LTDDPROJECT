@@ -6,25 +6,30 @@ import { displayDate } from '../utils/dates';
 import { overdueSince, overdueLabel, subtaskProgress } from '../utils/scheduling';
 import { REPEAT_LABELS } from '../utils/taskUtils';
 
-export default function TaskCard({ task, listName, onToggle, onEdit, onDelete, onUnarchive, now = Date.now() }) {
+export default function TaskCard({ task, listName, onEdit, onDelete, onUnarchive, now = Date.now() }) {
   const overdue = overdueSince(task, now);
   const subtasks = subtaskProgress(task.subtasks);
   const color = task.priority === 2 ? colors.DANGER : task.priority === 1 ? colors.WARN : colors.TEAL;
+  const taskMonth = task.monthKey || (task.date || '').slice(0, 7);
   const detail =
     (task.priority === 2 ? 'Ưu tiên cao · ' : task.priority === 1 ? 'Ưu tiên vừa · ' : '') +
-    displayDate(task.date) + (task.startTime && task.endTime ? ' · ' + task.startTime + '–' + task.endTime : '') + ' · ' + listName +
+    (task.monthlyTask ? 'Tháng ' + taskMonth.slice(5, 7) + '/' + taskMonth.slice(0, 4)
+      : displayDate(task.date) + (task.startTime && task.endTime ? ' · ' + task.startTime + '–' + task.endTime : '')) + ' · ' + listName +
+    (task.monthlyTask ? ' · Nhiệm vụ tháng' : '') +
     (task.repeat ? ' · ' + REPEAT_LABELS[task.repeat] : '') +
     (task.archived ? ' · Đã lưu trữ' : '');
   return (
     <View style={s.card}>
-      <TouchableOpacity onPress={() => onToggle(task, !task.done)} accessibilityLabel={`Hoàn thành ${task.title}`}
-        accessibilityRole="checkbox" accessibilityState={{ checked: task.done }} style={s.checkWrap}>
-        <View style={[s.circle, { borderColor: color }, task.done && { backgroundColor: color }]}>
+      <View accessibilityLabel={`Hoàn thành ${task.title} trong mục Tập trung`}
+        accessibilityRole="checkbox" accessibilityState={{ checked: task.done, disabled: true }} style={s.checkWrap}>
+        <View style={[s.circle, { borderColor: colors.MUTED }, task.done && { backgroundColor: colors.MUTED }]}>
           {task.done ? <Ionicons name="checkmark" size={16} color="#fff" /> : null}
         </View>
-      </TouchableOpacity>
+      </View>
       <TouchableOpacity style={s.body} onPress={() => onEdit(task)} onLongPress={() => onDelete(task)} activeOpacity={0.7}>
-        <Text style={[s.title, task.done && s.done]}>{task.important ? '★ ' : ''}{task.title}</Text>
+        <Text style={[s.title, task.done && s.done]}>
+          {task.important ? '★ ' : ''}{task.title}
+        </Text>
         <Text style={[s.detail, { color: task.done ? colors.MUTED : color }]}>{detail}</Text>
         {overdue != null && <Text style={[s.detail, { color: colors.DANGER }]}>Quá hạn {overdueLabel(overdue, now)}</Text>}
         {subtasks.total > 0 && <Text style={s.notes}>Nhiệm vụ con {subtasks.done}/{subtasks.total} · {subtasks.percent}%</Text>}

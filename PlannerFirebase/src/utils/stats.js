@@ -1,16 +1,17 @@
+import { taskMatchesDate, taskMonth } from './taskUtils';
+
 /**
  * Thống kê tiến độ nhiệm vụ theo ngày / tháng / danh sách (chủ đề).
  * Toàn bộ là hàm thuần (không đụng tới Firebase) nên dễ kiểm thử.
  *
  * Quy ước:
- * - Một việc được tính vào ngày `task.date` (ngày được lên kế hoạch).
+ * - Việc thường được tính vào `task.date`; nhiệm vụ tháng có mặt trong từng ngày của `monthKey`.
  * - Việc đã LƯU TRỮ (archived) vẫn được tính; việc đã XÓA thì không còn dữ liệu nên không được tính.
  * - Ngày chưa tới (sau `until`) không bị tính là "chưa hoàn thành" trong thống kê tháng.
  */
 
 const pad = (n) => String(n).padStart(2, '0');
 const percentOf = (done, total) => (total ? Math.round((done / total) * 100) : 0);
-
 /** Tiền tố 'yyyy-MM' của tháng (month0: 0-11). */
 export const monthPrefix = (year, month0) => `${year}-${pad(month0 + 1)}`;
 
@@ -23,14 +24,15 @@ export function tally(tasks) {
 
 /** Thống kê một ngày: { total, done, percent }. */
 export function dayStats(tasks, date) {
-  return tally(tasks.filter((t) => t.date === date));
+  return tally(tasks.filter((t) => taskMatchesDate(t, date)));
 }
 
 /** Các việc của một ngày (kể cả đã lưu trữ), việc đã xong xếp sau. */
 export function tasksOfDay(tasks, date) {
   return tasks
-    .filter((t) => t.date === date)
-    .sort((a, b) => Number(a.done) - Number(b.done) || (b.priority || 0) - (a.priority || 0) || (a.createdAt || 0) - (b.createdAt || 0));
+    .filter((t) => taskMatchesDate(t, date))
+    .sort((a, b) => Number(!!b.monthlyTask) - Number(!!a.monthlyTask) ||
+      Number(a.done) - Number(b.done) || (b.priority || 0) - (a.priority || 0) || (a.createdAt || 0) - (b.createdAt || 0));
 }
 
 /**
@@ -39,8 +41,11 @@ export function tasksOfDay(tasks, date) {
  * @returns { total, done, percent, activeDays, days: { [date]: {total, done, percent} }, tasks }
  */
 export function monthStats(tasks, year, month0, until) {
-  const prefix = `${monthPrefix(year, month0)}-`;
-  const inMonth = tasks.filter((t) => (t.date || '').startsWith(prefix) && (!until || t.date <= until));
+  const month = monthPrefix(year, month0);
+  const prefix = `${month}-`;
+  const inMonth = tasks.filter((t) => (t.monthlyTask
+    ? taskMonth(t) === month && (!until || month <= until.slice(0, 7))
+    : (t.date || '').startsWith(prefix) && (!until || t.date <= until)));
   const days = {};
   inMonth.forEach((t) => {
     const d = days[t.date] || (days[t.date] = { total: 0, done: 0 });

@@ -3,7 +3,8 @@ import {
   onSnapshot, writeBatch, runTransaction,
 } from 'firebase/firestore';
 import { db } from './config';
-import { REPEAT_NONE } from '../utils/taskUtils';
+import { REPEAT_NONE, REPEAT_MONTHLY, unfinishedMonthlyTasks } from '../utils/taskUtils';
+import { today } from '../utils/dates';
 
 import { deadlineAt, validateSchedule } from '../utils/scheduling';
 
@@ -35,6 +36,7 @@ export async function saveTask(uid, task, lists = []) {
   const title = (task.title || '').trim();
   if (!title) throw new Error('Tên nhiệm vụ không được để trống');
   validateSchedule(task.startTime, task.endTime);
+  if (task.monthlyTask && task.repeat) throw new Error('Nhiệm vụ tháng không thể đồng thời lặp lại');
   const listId = lists.some((l) => l.id === task.listId) ? task.listId : 'inbox';
   const data = {
     title,
@@ -45,6 +47,9 @@ export async function saveTask(uid, task, lists = []) {
     startTime: task.startTime || null,
     endTime: task.endTime || null,
     important: !!task.important,
+    monthlyTask: !!task.monthlyTask,
+    monthKey: task.monthlyTask ? (task.monthKey || task.date.slice(0, 7)) : null,
+    repeatDay: task.repeat === REPEAT_MONTHLY ? (task.repeatDay || Number(task.date.slice(-2))) : null,
     subtasks: (task.subtasks || []).map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title),
     listId,
   };
@@ -53,9 +58,15 @@ export async function saveTask(uid, task, lists = []) {
     await runTransaction(db, async (tx) => {
       const current = (await tx.get(ref)).data();
       if (!current || current.deletedAt) throw new Error('Nhiệm vụ không còn trong danh sách');
+      if (current.monthlyTask && !task.monthlyTask)
+        throw new Error('Không thể bỏ trạng thái nhiệm vụ tháng trước khi hoàn thành');
       tx.update(ref, data);
     });
     return task.id;
+  }
+  const existing = await getDocs(query(taskCol(uid), where('monthlyTask', '==', true)));
+  if (unfinishedMonthlyTasks(existing.docs.map((snapshot) => snapshot.data()), today().slice(0, 7)).length) {
+    throw new Error('Tạo nhiệm vụ đang bị khóa vì còn nhiệm vụ tháng chưa hoàn thành. Hoàn thành các nhiệm vụ tháng cũ để mở khóa.');
   }
   const ref = await addDoc(taskCol(uid), { ...data, done: !!task.done, createdAt: Date.now() });
   return ref.id;
@@ -95,6 +106,8 @@ export function completeRecurring(uid, task, nextDate) {
       title: cur.title, notes: cur.notes || '', date: nextDate, listId: cur.listId,
       priority: cur.priority || 0, repeat: cur.repeat, done: false, createdAt: Date.now(),
       startTime: cur.startTime || null, endTime: cur.endTime || null, important: !!cur.important,
+      repeatDay: cur.repeat === REPEAT_MONTHLY ? (cur.repeatDay || Number(cur.date.slice(-2))) : null,
+      monthlyTask: !!cur.monthlyTask, monthKey: cur.monthKey || null,
       subtasks: (cur.subtasks || []).map((item) => ({ ...item, done: false })),
     });
     return true;
@@ -111,7 +124,10 @@ export async function updateTrash(uid, ids, permanentlyDelete = false) {
     await runTransaction(db, async (tx) => {
       const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
       for (const snapshot of snapshots) {
-        if (!snapshot.data()?.deletedAt) continue;
+        const task = snapshot.data();
+        if (!task?.deletedAt) continue;
+        if (permanentlyDelete && task.monthlyTask && !task.done)
+          throw new Error('Không thể xóa vĩnh viễn nhiệm vụ tháng chưa hoàn thành');
         if (permanentlyDelete) tx.delete(snapshot.ref);
         else tx.update(snapshot.ref, { deletedAt: null });
       }

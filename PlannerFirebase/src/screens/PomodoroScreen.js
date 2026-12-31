@@ -3,20 +3,22 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import Svg, { Circle } from 'react-native-svg';
 import { colors } from '../theme';
 import { Button, ChipRow, Field, Sheet } from '../components/ui';
-import { MAX_MINUTES, MIN_MINUTES, PHASES, PHASE_KEYS, PomodoroTimer } from '../utils/pomodoro';
+import { MAX_MINUTES, MIN_MINUTES, PHASES, PHASE_KEYS, PomodoroTimer, taskFocusDuration } from '../utils/pomodoro';
 import { savePomodoro } from '../firebase/userService';
 
 const R = 92, C = 2 * Math.PI * R;
 
 /** Đồng hồ Pomodoro; trạng thái được lưu trên Firestore theo từng người dùng và khôi phục khi mở lại. */
-export default function PomodoroScreen({ userId, saved, tasks, sessions, sessionsReady, sessionError }) {
+export default function PomodoroScreen({ userId, saved, tasks, sessions, sessionsReady, sessionError, onToggleTask }) {
   const timerRef = useRef(null);
   if (!timerRef.current) {
     timerRef.current = PomodoroTimer.fromJSON(saved);
   }
   const timer = timerRef.current;
   const activeSession = useRef(saved?.activeSession || null);
-  const [taskId, setTaskId] = useState(saved?.activeSession?.taskId || null);
+  const focusReadyTaskId = useRef(saved?.focusReadyTaskId || null);
+  const taskIdRef = useRef(saved?.selectedTaskId || saved?.activeSession?.taskId || null);
+  const [taskId, setTaskId] = useState(taskIdRef.current);
   const [taskPicker, setTaskPicker] = useState(false);
   const [history, setHistory] = useState(false);
   const [taskQuery, setTaskQuery] = useState('');
@@ -28,7 +30,10 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
   const [minutesError, setMinutesError] = useState('');
 
   const persist = useCallback((record, lastFinishedEnd = null) => {
-    const data = { ...timer.toJSON(), activeSession: activeSession.current, lastFinishedEnd };
+    const data = {
+      ...timer.toJSON(), activeSession: activeSession.current,
+      selectedTaskId: taskIdRef.current, focusReadyTaskId: focusReadyTaskId.current, lastFinishedEnd,
+    };
     savePomodoro(userId, data, record).catch((e) => setStatus('Không lưu được: ' + e.message));
   }, [userId, timer]);
 
@@ -38,9 +43,12 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
       ...session, endedAt, status: 'completed', durationMillis: session.plannedMillis,
     } : null;
     activeSession.current = null;
+    if (finished !== 'FOCUS' && timer.phase === 'FOCUS') {
+      timer.remainingMillis = taskFocusDuration(selectedTask) || timer.durationFor('FOCUS');
+    }
     setStatus(`Đã hết phiên ${PHASES[finished].label}. Tiếp theo: ${PHASES[timer.phase].label}. Nhấn Bắt đầu để tiếp tục.`);
     persist(record, endedAt);
-  }, [timer, persist]);
+  }, [timer, persist, selectedTask]);
 
   // Xử lý phiên đã hết giờ trong lúc app bị đóng + đếm mỗi 250ms
   useEffect(() => {
@@ -58,9 +66,25 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
   const now = Date.now();
   const running = timer.isRunning();
   const remaining = timer.remainingAt(now);
-  const paused = !running && remaining < timer.durationFor(timer.phase);
+  const focusDuration = timer.phase === 'FOCUS'
+    ? activeSession.current?.plannedMillis || taskFocusDuration(selectedTask) || timer.durationFor('FOCUS')
+    : timer.durationFor(timer.phase);
+  const paused = !running && remaining < focusDuration;
   const seconds = Math.ceil(remaining / 1000);
-  const progress = remaining / timer.durationFor(timer.phase);
+  const progress = remaining / focusDuration;
+  const canCompleteTask = !!selectedTask && focusReadyTaskId.current === selectedTask.id;
+
+  const selectTask = (id) => {
+    taskIdRef.current = id;
+    setTaskId(id);
+    focusReadyTaskId.current = null;
+    if (timer.phase === 'FOCUS') {
+      const task = tasks.find((item) => item.id === id);
+      timer.remainingMillis = taskFocusDuration(task) || timer.durationFor('FOCUS');
+    }
+    persist();
+    redraw();
+  };
 
   const primary = () => {
     setStatus('');
@@ -69,11 +93,14 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
       timer.pause(now);
     } else {
       if (timer.phase === 'FOCUS' && !activeSession.current) {
+        const duration = taskFocusDuration(selectedTask);
+        if (duration) timer.remainingMillis = duration;
         activeSession.current = {
           id: now + '-' + Math.random().toString(36).slice(2), startedAt: now,
           taskId: selectedTask?.id || null, taskTitle: selectedTask?.title || '',
           plannedMillis: timer.remainingAt(now),
         };
+        focusReadyTaskId.current = selectedTask?.id || null;
       }
       timer.start(now);
     }
@@ -87,8 +114,10 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
       durationMillis: Math.max(0, session.plannedMillis - timer.remainingAt(now)),
     } : null;
     activeSession.current = null;
+    if (session?.taskId) focusReadyTaskId.current = null;
     setStatus('');
     timer.reset(phase);
+    if (phase === 'FOCUS') timer.remainingMillis = taskFocusDuration(selectedTask) || timer.durationFor('FOCUS');
     persist(record);
     redraw();
   };
@@ -113,6 +142,18 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
       {timer.phase === 'FOCUS' && <Button kind="ghost" disabled={running || paused}
         label={activeSession.current?.taskTitle || selectedTask?.title || 'Gắn nhiệm vụ'}
         onPress={() => { setTaskQuery(''); setTaskPicker(true); }} />}
+      <TouchableOpacity style={[s.doneRow, !canCompleteTask && s.disabled]}
+        disabled={!canCompleteTask} onPress={() => onToggleTask(selectedTask, !selectedTask.done)}
+        accessibilityRole="checkbox" accessibilityLabel="Đã hoàn thành"
+        accessibilityState={{ checked: !!selectedTask?.done, disabled: !canCompleteTask }}>
+        <View style={[s.checkbox, selectedTask?.done && s.checkboxDone]}>
+          {selectedTask?.done ? <Text style={s.checkmark}>✓</Text> : null}
+        </View>
+        <Text style={s.doneText}>Đã hoàn thành</Text>
+      </TouchableOpacity>
+      {!canCompleteTask
+        ? <Text style={s.doneHint}>{selectedTask ? 'Bắt đầu phiên tập trung để mở khóa.' : 'Chọn nhiệm vụ để đánh dấu hoàn thành.'}</Text>
+        : null}
       <View style={s.ringBox}>
         <Svg width={220} height={220}>
           <Circle cx={110} cy={110} r={R} stroke={colors.SILVER} strokeWidth={12} fill="none" />
@@ -136,9 +177,9 @@ export default function PomodoroScreen({ userId, saved, tasks, sessions, session
       <Button kind="ghost" label="Lịch sử tập trung" onPress={() => setHistory(true)} />
       <Sheet visible={taskPicker} onClose={() => setTaskPicker(false)} title="Chọn nhiệm vụ">
         <Field placeholder="Tìm nhiệm vụ" value={taskQuery} onChangeText={setTaskQuery} />
-        <Button kind="ghost" label="Không gắn nhiệm vụ" onPress={() => { setTaskId(null); setTaskPicker(false); }} />
+        <Button kind="ghost" label="Không gắn nhiệm vụ" onPress={() => { selectTask(null); setTaskPicker(false); }} />
         {tasks.filter((task) => !task.done && !task.archived && task.title.toLowerCase().includes(taskQuery.trim().toLowerCase())).map((task) =>
-          <Button key={task.id} kind="ghost" label={task.title} onPress={() => { setTaskId(task.id); setTaskPicker(false); }} />)}
+          <Button key={task.id} kind="ghost" label={task.title} onPress={() => { selectTask(task.id); setTaskPicker(false); }} />)}
       </Sheet>
       <Sheet visible={history} onClose={() => setHistory(false)} title="Lịch sử tập trung">
         {sessionError ? <Text>Không đọc được lịch sử: {sessionError.message}</Text> :
@@ -170,6 +211,13 @@ const s = StyleSheet.create({
   digits: { fontSize: 52, fontWeight: '300', color: colors.INK, fontVariant: ['tabular-nums'] },
   count: { marginTop: 18, color: colors.MUTED, fontSize: 14 },
   status: { minHeight: 40, marginTop: 8, color: colors.TEAL, textAlign: 'center', fontSize: 13 },
+  doneRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', padding: 14, marginTop: 12, borderRadius: 16, backgroundColor: '#fff' },
+  disabled: { opacity: 0.5 },
+  checkbox: { width: 24, height: 24, borderWidth: 2, borderColor: colors.MUTED, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  checkboxDone: { backgroundColor: colors.TEAL, borderColor: colors.TEAL },
+  checkmark: { color: '#fff', fontWeight: '700' },
+  doneText: { marginLeft: 12, color: colors.INK, fontSize: 15 },
+  doneHint: { alignSelf: 'stretch', color: colors.MUTED, fontSize: 12, marginTop: 6, marginLeft: 6 },
   wide: { alignSelf: 'stretch', marginTop: 6 },
   row: { flexDirection: 'row', marginTop: 10 },
   link: { paddingVertical: 12, paddingHorizontal: 18 },

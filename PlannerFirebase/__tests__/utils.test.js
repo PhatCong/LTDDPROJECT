@@ -1,5 +1,6 @@
-import { buildCalendar, displayDate, nextRepeatDate, shiftDate } from '../src/utils/dates';
-import { matchesList, pendingCount, searchTasks, sortTasks } from '../src/utils/taskUtils';
+import { buildCalendar, daysOfMonth, displayDate, nextRepeatDate, shiftDate } from '../src/utils/dates';
+import { matchesList, pendingCount, searchTasks, sortTasks, taskMatchesDate, unfinishedMonthlyTasks } from '../src/utils/taskUtils';
+import { dayStats, monthStats, tasksOfDay } from '../src/utils/stats';
 import { validateProfile } from '../src/utils/validators';
 import { nameKey, userIdFor } from '../src/firebase/accountService';
 
@@ -14,6 +15,11 @@ describe('ngày', () => {
   test('lặp hằng ngày/tuần chưa quá hạn', () => {
     expect(nextRepeatDate({ repeat: 1, date: '2026-12-14' }, '2026-12-14')).toBe('2026-12-15');
     expect(nextRepeatDate({ repeat: 2, date: '2026-12-14' }, '2026-12-14')).toBe('2026-12-21');
+  });
+  test('lặp hằng tháng giữ ngày gốc và giới hạn cuối tháng ngắn', () => {
+    expect(nextRepeatDate({ repeat: 3, date: '2027-01-31' }, '2027-01-31')).toBe('2027-02-28');
+    expect(nextRepeatDate({ repeat: 3, date: '2027-02-28', repeatDay: 31 }, '2027-02-28')).toBe('2027-03-31');
+    expect(daysOfMonth('2027-02')).toHaveLength(28);
   });
   test('lặp quá hạn: ngày -> ngày mai; tuần -> đúng thứ gần nhất sau hôm nay', () => {
     expect(nextRepeatDate({ repeat: 1, date: '2026-12-01' }, '2026-12-14')).toBe('2026-12-15');
@@ -59,10 +65,28 @@ describe('lọc và sắp xếp', () => {
   test('sắp xếp theo tên không phân biệt hoa thường', () => {
     expect(sortTasks(tasks, { sortByTitle: true }).map((t) => t.title)).toEqual(['apple', 'Banana', 'Cherry', 'Date', 'Far']);
   });
+  test('nhiệm vụ tháng xuất hiện xuyên suốt tháng và luôn được ghim trên cùng', () => {
+    const goal = { id: 'goal', title: 'Mục tiêu tháng', date: '2026-12-20', monthKey: '2026-12', monthlyTask: true, done: true };
+    expect(taskMatchesDate(goal, '2026-12-01')).toBe(true);
+    expect(taskMatchesDate(goal, '2027-01-01')).toBe(false);
+    expect(matchesList(goal, 'today', '2026-12-01')).toBe(true);
+    expect(sortTasks([tasks[1], goal], { order: 'title' })[0]).toBe(goal);
+    expect(unfinishedMonthlyTasks([goal, { ...goal, done: false, monthKey: '2026-11' }], '2026-12')).toHaveLength(1);
+    expect(daysOfMonth('2026-12')).toHaveLength(31);
+  });
   test('tìm kiếm theo tên hoặc ghi chú', () => {
     expect(searchTasks(tasks, 'APP').map((t) => t.id)).toEqual(['b']);
     expect(searchTasks(tasks, 'sữa').map((t) => t.id)).toEqual(['a']);
     expect(searchTasks(tasks, '  ')).toEqual([]);
+  });
+});
+
+describe('thống kê nhiệm vụ tháng', () => {
+  const goal = { id: 'goal', title: 'Mục tiêu tháng', date: '2026-12-20', monthKey: '2026-12', monthlyTask: true, done: false };
+  test('mục tiêu tháng hiển thị trong từng ngày nhưng chỉ tính một lần trong thống kê tháng', () => {
+    expect(tasksOfDay([goal], '2026-12-01')).toEqual([goal]);
+    expect(dayStats([goal], '2026-12-31').total).toBe(1);
+    expect(monthStats([goal], 2026, 11, '2026-12-23').total).toBe(1);
   });
 });
 

@@ -46,7 +46,11 @@ export default function SearchSheet({ visible, onClose, tasks, lists, listName, 
       {results.map((t) => (
         <TouchableOpacity key={t.id} style={s.item} onPress={() => { onClose(); onPick(t); }}>
           <Text style={[s.title, t.done && { textDecorationLine: 'line-through', color: colors.MUTED }]}>{t.important ? '★ ' : ''}{t.title}</Text>
-          <Text style={s.sub}>{displayDate(t.date)} · {listName(t.listId)}</Text>
+          <Text style={s.sub}>
+            {t.monthlyTask
+              ? 'Nhiệm vụ tháng ' + (t.monthKey || t.date.slice(0, 7)).slice(5, 7) + '/' + (t.monthKey || t.date.slice(0, 7)).slice(0, 4)
+              : displayDate(t.date)} · {listName(t.listId)}
+          </Text>
         </TouchableOpacity>
       ))}
     </Sheet>

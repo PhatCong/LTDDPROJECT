@@ -1,4 +1,4 @@
-import { dateKey, parseDate } from './dates';
+import { dateKey, lastDayOfMonth, parseDate } from './dates';
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -18,14 +18,16 @@ export function validateSchedule(start, end) {
 }
 
 export function deadlineAt(task) {
+  if (task.monthlyTask) return timeAt(lastDayOfMonth(task.monthKey || task.date.slice(0, 7)), task.endTime);
   return timeAt(task.date, task.endTime);
 }
 
 export function overdueSince(task, now = Date.now()) {
   if (task.done || task.deletedAt || !task.date) return null;
+  const dueDate = task.monthlyTask ? lastDayOfMonth(task.monthKey || task.date.slice(0, 7)) : task.date;
   let deadline = deadlineAt(task);
-  if (deadline == null && task.date < dateKey(new Date(now))) {
-    const nextDay = parseDate(task.date);
+  if (deadline == null && dueDate < dateKey(new Date(now))) {
+    const nextDay = parseDate(dueDate);
     nextDay.setHours(24, 0, 0, 0);
     deadline = nextDay.getTime();
   }

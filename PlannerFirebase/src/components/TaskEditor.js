@@ -26,6 +26,7 @@ export default function TaskEditor({ visible, task, defaults, lists, onClose, on
 
   if (!draft) return null;
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const monthlyMonth = draft.monthKey || draft.date.slice(0, 7);
 
   const submit = async () => {
     if (busy) return;
@@ -57,7 +58,9 @@ export default function TaskEditor({ visible, task, defaults, lists, onClose, on
       <TouchableOpacity style={s.dateBtn} onPress={() => setPickDate(true)} accessibilityLabel="Chọn ngày">
         <Text style={s.dateText}>▦  {displayDate(draft.date)}</Text>
       </TouchableOpacity>
-      <DatePicker visible={pickDate} value={draft.date} onClose={() => setPickDate(false)} onPick={(d) => set({ date: d })} />
+      <DatePicker visible={pickDate} value={draft.date} onClose={() => setPickDate(false)} onPick={(d) => set(
+        draft.monthlyTask && !task?.monthlyTask ? { date: d, monthKey: d.slice(0, 7) } : { date: d }
+      )} />
 
       <Text style={s.label}>Giờ thực hiện</Text>
       <View style={s.row}>
@@ -72,14 +75,24 @@ export default function TaskEditor({ visible, task, defaults, lists, onClose, on
       }} />}
       <Button kind="ghost" label={draft.important ? '★ Bỏ đánh dấu quan trọng' : '☆ Đánh dấu quan trọng'}
         onPress={() => set({ important: !draft.important })} />
+      <Button kind="ghost" disabled={!!task?.monthlyTask}
+        label={draft.monthlyTask ? 'Bỏ nhiệm vụ tháng' : 'Nhiệm vụ tháng'}
+        onPress={() => set(draft.monthlyTask
+          ? { monthlyTask: false, monthKey: null }
+          : { monthlyTask: true, monthKey: draft.date.slice(0, 7), repeat: 0 })} />
+      {draft.monthlyTask
+        ? <Text style={s.repeatHint}>Áp dụng xuyên suốt tháng {monthlyMonth.slice(5, 7)}/{monthlyMonth.slice(0, 4)}</Text>
+        : null}
 
       <Text style={s.label}>Độ ưu tiên</Text>
       <ChipRow value={draft.priority} onChange={(v) => set({ priority: v })}
         options={PRIORITY_LABELS.map((label, value) => ({ value, label }))} />
 
       <Text style={s.label}>Lặp lại</Text>
-      <ChipRow value={draft.repeat} onChange={(v) => set({ repeat: v })}
-        options={REPEAT_LABELS.map((label, value) => ({ value, label }))} />
+      {draft.monthlyTask ? <Text style={s.repeatHint}>Nhiệm vụ tháng không lặp lại</Text> : (
+        <ChipRow value={draft.repeat} onChange={(v) => set({ repeat: v, monthlyTask: false, monthKey: null })}
+          options={REPEAT_LABELS.map((label, value) => ({ value, label }))} />
+      )}
 
       <Text style={s.label}>Nhiệm vụ con · {progress.done}/{progress.total} · {progress.percent}%</Text>
       {subtasks.map((item, index) => (
@@ -112,6 +125,7 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
   check: { fontSize: 25, padding: 10, color: colors.TEAL },
   label: { fontSize: 13, color: colors.TEAL, marginTop: 16, marginBottom: 8, marginLeft: 4 },
+  repeatHint: { fontSize: 13, color: colors.MUTED, marginTop: 8, marginLeft: 4 },
   dateBtn: { backgroundColor: '#fff', borderRadius: 14, padding: 14 },
   dateText: { fontSize: 16, color: colors.INK },
 });

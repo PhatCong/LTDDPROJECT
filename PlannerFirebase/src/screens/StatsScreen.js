@@ -42,7 +42,7 @@ function Breakdown({ rows, colorFor }) {
  * Thống kê tiến độ theo tháng và theo ngày, chia theo chủ đề (danh sách).
  * Việc đã lưu trữ vẫn được tính; việc tương lai chưa tới hạn không bị tính là "chưa xong".
  */
-export default function StatsScreen({ tasks, lists, sessions, sessionsReady, sessionError, todayKey, now, onToggle, onEdit, onDelete, onUnarchive }) {
+export default function StatsScreen({ tasks, lists, sessions, sessionsReady, sessionError, todayKey, now, onEdit, onDelete, onUnarchive }) {
   const [section, setSection] = useState('report');
   const [month, setMonth] = useState(() => parseDate(todayKey));
   const [selected, setSelected] = useState(todayKey);
@@ -155,7 +155,7 @@ export default function StatsScreen({ tasks, lists, sessions, sessionsReady, ses
             <Breakdown rows={dayByList} colorFor={colorFor} />
           </View>
           {dayTasks.map((t) => (
-            <TaskCard key={t.id} task={t} now={now} listName={listName(t.listId)} onToggle={onToggle} onEdit={onEdit}
+            <TaskCard key={t.id} task={t} now={now} listName={listName(t.listId)} onEdit={onEdit}
               onDelete={onDelete} onUnarchive={onUnarchive} />
           ))}
         </>

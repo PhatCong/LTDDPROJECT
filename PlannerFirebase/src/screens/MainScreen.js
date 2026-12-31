@@ -6,8 +6,8 @@ import { colors } from '../theme';
 import useUserData from '../hooks/useUserData';
 import { DEFAULT_SETTINGS, updateSettings } from '../firebase/userService';
 import * as tasksApi from '../firebase/taskService';
-import { displayDate, nextRepeatDate, parseDate, shiftDate, today } from '../utils/dates';
-import { SMART_LISTS, matchesList, pendingCount, sortTasks } from '../utils/taskUtils';
+import { daysOfMonth, displayDate, nextRepeatDate, parseDate, shiftDate, today } from '../utils/dates';
+import { SMART_LISTS, matchesList, pendingCount, sortTasks, taskMatchesDate, taskMonth, unfinishedMonthlyTasks } from '../utils/taskUtils';
 import { OptionSheet, useToast } from '../components/ui';
 import TaskCard from '../components/TaskCard';
 import TaskEditor from '../components/TaskEditor';
@@ -100,22 +100,31 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
   const effectiveList = !smartTitle && !lists.some((l) => l.id === activeList) && lists.length ? 'inbox' : activeList;
 
   const date = calendarTab ? selectedDate : todayKey;
+  const lockedTasks = useMemo(
+    () => unfinishedMonthlyTasks(allTasks, todayKey.slice(0, 7)),
+    [allTasks, todayKey]
+  );
+  const creationLocked = lockedTasks.length > 0;
+  const lockMonth = lockedTasks[0] ? taskMonth(lockedTasks[0]) : '';
   const visible = useMemo(() => {
     const list = tasks.filter((t) => {
-      const match = calendarTab ? agendaOnly || t.date === date : matchesList(t, effectiveList, date, now);
-      return !t.archived && match && (settings.showCompleted || !t.done);
+      const match = calendarTab ? agendaOnly || taskMatchesDate(t, date) : matchesList(t, effectiveList, date, now);
+      const overdueMonthlyGoal = !calendarTab && effectiveList === 'today' && t.monthlyTask &&
+        !t.done && taskMonth(t) < todayKey.slice(0, 7);
+      return !t.archived && (match || overdueMonthlyGoal) && (settings.showCompleted || !t.done);
     });
     return sortTasks(list, { order: settings.taskOrder, sortByTitle: settings.sortByTitle,
       byDate: !calendarTab && effectiveList === 'upcoming' && !settings.sortByTitle });
-  }, [tasks, calendarTab, agendaOnly, date, effectiveList, settings.showCompleted, settings.sortByTitle, settings.taskOrder, now]);
+  }, [tasks, calendarTab, agendaOnly, date, effectiveList, settings.showCompleted, settings.sortByTitle, settings.taskOrder, now, todayKey]);
 
   const counts = useMemo(() => {
     const ids = [...Object.keys(SMART_LISTS), ...lists.map((l) => l.id)];
     return { ...Object.fromEntries(ids.map((id) => [id, pendingCount(tasks, id, todayKey, now)])), trash: trash.length };
   }, [tasks, lists, todayKey, now, trash.length]);
 
-  const openDates = useMemo(() => new Set(tasks.filter((t) => !t.done).map((t) => t.date)), [tasks]);
-  const todayTasks = tasks.filter((t) => t.date === todayKey);
+  const openDates = useMemo(() => new Set(tasks.filter((t) => !t.done).flatMap((t) =>
+    t.monthlyTask ? daysOfMonth(taskMonth(t)) : [t.date])), [tasks]);
+  const todayTasks = tasks.filter((t) => taskMatchesDate(t, todayKey));
   const todayDone = todayTasks.filter((t) => t.done).length;
 
   const run = async (fn) => { try { await fn(); } catch (e) { toast(e.message || 'Có lỗi xảy ra'); } };
@@ -237,7 +246,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
             </View>
           </View>
           <StatsScreen tasks={tasks} lists={lists} sessions={sessions} todayKey={todayKey}
-            sessionsReady={sessionsReady} sessionError={sessionError} now={now} onToggle={toggleTask}
+            sessionsReady={sessionsReady} sessionError={sessionError} now={now}
             onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete}
             onUnarchive={(task) => run(() => tasksApi.unarchiveTask(userId, task.id))} />
         </View>
@@ -262,6 +271,15 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
 
           <View style={{ flex: 1 }}>
             <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 8, paddingBottom: 110 }} showsVerticalScrollIndicator={false}>
+              {creationLocked ? (
+                <View style={s.lockNotice}>
+                  <Ionicons name="lock-closed-outline" size={18} color={colors.DANGER} />
+                  <Text style={s.lockText}>
+                    Tạo nhiệm vụ đang khóa: còn nhiệm vụ tháng {lockMonth.slice(5, 7)}/{lockMonth.slice(0, 4)} chưa hoàn thành.
+                    Hoàn thành nhiệm vụ tháng còn thiếu để mở khóa.
+                  </Text>
+                </View>
+              ) : null}
               {calendarTab && !agendaOnly ? (
                 <CalendarGrid month={month} selectedDate={selectedDate} weekOnly={weekOnly} openDates={openDates}
                   onSelect={setSelectedDate} onPrev={() => moveMonth(-1)} onNext={() => moveMonth(1)} />
@@ -301,8 +319,14 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
                   onEdit={(task) => setEditor({ open: true, task })} onDelete={confirmDelete} />
               ))}
             </ScrollView>
-            <TouchableOpacity style={s.fab} onPress={() => setEditor({ open: true, task: null })} accessibilityLabel="Thêm nhiệm vụ">
-              <Ionicons name="add" size={32} color="#fff" />
+            <TouchableOpacity style={[s.fab, creationLocked && s.fabLocked]} onPress={() => {
+              if (creationLocked) {
+                Alert.alert('Chưa thể tạo nhiệm vụ', 'Hoàn thành các nhiệm vụ tháng còn thiếu để mở khóa.');
+                return;
+              }
+              setEditor({ open: true, task: null });
+            }} accessibilityLabel={creationLocked ? 'Đang khóa tạo nhiệm vụ' : 'Thêm nhiệm vụ'}>
+              <Ionicons name={creationLocked ? 'lock-closed' : 'add'} size={creationLocked ? 24 : 32} color="#fff" />
             </TouchableOpacity>
           </View>
         </>
@@ -315,7 +339,7 @@ export default function MainScreen({ userId, username, onProfile, onSwitchUser }
             <Text style={s.focusTitle}>Pomodoro</Text>
           </View>
           <PomodoroScreen userId={userId} saved={user?.pomodoro} tasks={tasks}
-            sessions={sessions} sessionsReady={sessionsReady} sessionError={sessionError} />
+            sessions={sessions} sessionsReady={sessionsReady} sessionError={sessionError} onToggleTask={toggleTask} />
       </View>
 
       <View style={[s.tabs, { marginBottom: Math.max(insets.bottom, 12) }]}>
@@ -389,10 +413,13 @@ const s = StyleSheet.create({
   empty: { alignItems: 'center', paddingVertical: 20, paddingHorizontal: 12 },
   emptyTitle: { fontSize: 16, color: colors.INK, marginTop: 14 },
   emptyHint: { fontSize: 12, color: colors.MUTED, marginTop: 8, textAlign: 'center' },
+  lockNotice: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FCE8E8', borderRadius: 14, padding: 12, marginBottom: 8 },
+  lockText: { flex: 1, color: colors.DANGER, fontSize: 12, lineHeight: 18 },
   fab: {
     position: 'absolute', right: 24, bottom: 16, width: 60, height: 60, borderRadius: 22, backgroundColor: colors.BLUE,
     alignItems: 'center', justifyContent: 'center', elevation: 7, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 3 },
   },
+  fabLocked: { backgroundColor: colors.MUTED },
   tabs: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: 24, padding: 6, marginHorizontal: 18, marginTop: 2, elevation: 3 },
   tab: { flex: 1, height: 54, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   tabText: { marginTop: 2, fontSize: 11, color: colors.MUTED },

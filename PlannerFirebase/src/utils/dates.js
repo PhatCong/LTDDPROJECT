@@ -3,6 +3,14 @@ const pad = (n) => String(n).padStart(2, '0');
 /** Ngày dạng ISO yyyy-MM-dd, không múi giờ. */
 export const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => dateKey(new Date());
+export const lastDayOfMonth = (month) => {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return dateKey(new Date(year, monthNumber, 0, 12));
+};
+export const daysOfMonth = (month) => {
+  const lastDay = Number(lastDayOfMonth(month).slice(-2));
+  return Array.from({ length: lastDay }, (_, index) => `${month}-${pad(index + 1)}`);
+};
 
 export function parseDate(value) {
   const [y, m, d] = value.split('-').map(Number);
@@ -13,6 +21,19 @@ export function shiftDate(value, days) {
   const d = parseDate(value);
   d.setDate(d.getDate() + days);
   return dateKey(d);
+}
+
+function monthlyDate(month, day) {
+  const date = parseDate(`${month}-01`);
+  const lastDay = Number(lastDayOfMonth(month).slice(-2));
+  date.setDate(Math.min(day, lastDay));
+  return dateKey(date);
+}
+
+function nextMonth(month) {
+  const date = parseDate(`${month}-01`);
+  date.setMonth(date.getMonth() + 1);
+  return dateKey(date).slice(0, 7);
 }
 
 export function displayDate(value) {
@@ -26,6 +47,12 @@ export function displayDate(value) {
  * - Quá hạn: hằng ngày -> ngày mai; hằng tuần -> ngày gần nhất sau hôm nay đúng thứ cũ.
  */
 export function nextRepeatDate(task, current = today()) {
+  if (task.repeat === 3) {
+    const anchorDay = task.repeatDay || Number(task.date.slice(-2));
+    if (task.date >= current) return monthlyDate(nextMonth(task.date.slice(0, 7)), anchorDay);
+    const candidate = monthlyDate(current.slice(0, 7), anchorDay);
+    return candidate > current ? candidate : monthlyDate(nextMonth(current.slice(0, 7)), anchorDay);
+  }
   const interval = task.repeat === 2 ? 7 : 1;
   if (task.date >= current) return shiftDate(task.date, interval);
   if (interval === 1) return shiftDate(current, 1);

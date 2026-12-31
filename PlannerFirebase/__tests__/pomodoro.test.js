@@ -1,6 +1,12 @@
-import { PomodoroTimer } from '../src/utils/pomodoro';
+import { PomodoroTimer, taskFocusDuration } from '../src/utils/pomodoro';
 
 const MIN = 60000;
+
+test('nhiệm vụ dùng thời lượng từ giờ bắt đầu đến giờ kết thúc', () => {
+  expect(taskFocusDuration({ startTime: '09:15', endTime: '10:45' })).toBe(90 * MIN);
+  expect(taskFocusDuration({ startTime: '09:15' })).toBeNull();
+  expect(taskFocusDuration({ startTime: '10:00', endTime: '09:00' })).toBeNull();
+});
 
 test('mặc định 25/5/15 phút', () => {
   const t = new PomodoroTimer();
